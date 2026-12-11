@@ -8,7 +8,8 @@ A股缠论买点扫描器 - Powered by chan.py
     - 可视化显示K线、笔、线段、中枢、买卖点、MACD等
 
 数据来源:
-    - 使用 akshare 获取A股实时行情和历史K线数据
+    - 支持 Tushare Pro（直连，需环境变量 TUSHARE_TOKEN）和 akshare
+    - 检测到 TUSHARE_TOKEN 时默认使用 Tushare Pro
 
 过滤规则:
     - 剔除ST股票、科创板(688)、北交所、B股
@@ -17,12 +18,13 @@ A股缠论买点扫描器 - Powered by chan.py
 依赖:
     - PyQt6: GUI框架
     - matplotlib: 图表绑定
-    - akshare: A股数据接口
+    - tushare / akshare: A股数据接口
     - chan.py: 缠论分析核心库
 
 使用方法:
     python App/ashare_bsp_scanner_gui.py
 """
+import os
 import sys
 from pathlib import Path
 
@@ -38,19 +40,26 @@ from PyQt6.QtWidgets import (
     QProgressBar, QHeaderView, QTextEdit
 )
 from PyQt6.QtCore import QDate, Qt, QThread, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QPalette
+from PyQt6.QtGui import QColor, QIcon, QPalette
 
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.backends.backend_qtagg import NavigationToolbar2QT as NavigationToolbar
 from matplotlib.figure import Figure
 import matplotlib.pyplot as plt
 
-import akshare as ak
 import pandas as pd
 
 from Chan import CChan
 from ChanConfig import CChanConfig
 from Common.CEnum import AUTYPE, DATA_SRC, KL_TYPE
+from DataAPI.TushareAPI import get_tradable_stocks_tushare
+
+
+KL_PERIOD_OPTIONS = [
+    ("日线", KL_TYPE.K_DAY, 365, 3, 15),
+    ("周线", KL_TYPE.K_WEEK, 1095, 14, 30),
+    ("月线", KL_TYPE.K_MON, 3650, 45, 75),
+]
 
 
 def apply_theme(app):
@@ -96,11 +105,13 @@ def apply_theme(app):
         QPushButton#stopButton:disabled { background: #edf1f6; color: #69788c;
                                          border-color: #dce3ed; }
         QPushButton:focus, QToolButton:focus { border: 1px solid #2563eb; }
-        QLineEdit, QTextEdit, QTableWidget { background: #ffffff; color: #243247;
+        QLineEdit, QTextEdit, QTableWidget, QComboBox { background: #ffffff; color: #243247;
             border: 1px solid #dce3ed; border-radius: 5px;
             selection-background-color: #dbeafe; selection-color: #173d75; }
-        QLineEdit { padding: 7px; }
-        QLineEdit:focus, QTextEdit:focus, QTableWidget:focus { border-color: #2563eb; }
+        QLineEdit, QComboBox { padding: 6px 8px; }
+        QLineEdit:focus, QTextEdit:focus, QTableWidget:focus, QComboBox:focus { border-color: #2563eb; }
+        QComboBox QAbstractItemView { background: #ffffff; color: #243247;
+            selection-background-color: #dbeafe; selection-color: #173d75; }
         QLineEdit:disabled { background: #edf1f6; color: #69788c; }
         QTableWidget { alternate-background-color: #f5f8fc; gridline-color: #edf1f6; }
         QTableWidget::item { padding: 4px; }
@@ -135,7 +146,7 @@ def style_chart(figure):
             label.set_color('#334155')
 
 
-def get_tradable_stocks():
+def get_tradable_stocks(data_src=DATA_SRC.TUSHARE):
     """
     获取所有可交易的A股股票列表
 
@@ -152,7 +163,16 @@ def get_tradable_stocks():
         pd.DataFrame: 包含 ['代码', '名称', '最新价', '涨跌幅'] 列的股票列表
                       获取失败时返回空 DataFrame
     """
+    if data_src == DATA_SRC.TUSHARE:
+        try:
+            return get_tradable_stocks_tushare()
+        except Exception as e:
+            print(f"Tushare 获取股票列表失败: {e}")
+            return pd.DataFrame()
+
     try:
+        import akshare as ak
+
         # 获取A股实时行情
         df = ak.stock_zh_a_spot_em()
 
@@ -204,19 +224,28 @@ class ScanThread(QThread):
     error = pyqtSignal(str)
     log_signal = pyqtSignal(str)
 
-    def __init__(self, stock_list, config, days=365):
+    def __init__(self, stock_list, config, data_src=DATA_SRC.TUSHARE, k_type=KL_TYPE.K_DAY,
+                 days=365, recent_days=3, max_stale_days=15):
         """
         初始化扫描线程
 
         Args:
             stock_list: pd.DataFrame, 待扫描的股票列表
             config: CChanConfig, 缠论配置
+            data_src: DATA_SRC, 数据源
+            k_type: KL_TYPE, K线周期
             days: int, 获取多少天的历史数据，默认365天
+            recent_days: int, 检测最近多少天内出现的买点
+            max_stale_days: int, 最大允许停牌/无更新天数
         """
         super().__init__()
         self.stock_list = stock_list
         self.config = config
+        self.data_src = data_src
+        self.k_type = k_type
         self.days = days
+        self.recent_days = recent_days
+        self.max_stale_days = max_stale_days
         self.success_count = 0
         self.fail_count = 0
         self.cancelled = False
@@ -239,12 +268,13 @@ class ScanThread(QThread):
         begin_time = (datetime.now() - timedelta(days=self.days)).strftime("%Y-%m-%d")
         end_time = datetime.now().strftime("%Y-%m-%d")
         if self.stock_list is None:
-            self.log_signal.emit('正在获取股票列表...')
-            self.stock_list = get_tradable_stocks()
+            src_name = "Tushare" if self.data_src == DATA_SRC.TUSHARE else "AkShare"
+            self.log_signal.emit(f'正在通过 {src_name} 获取股票列表...')
+            self.stock_list = get_tradable_stocks(self.data_src)
             if self.isInterruptionRequested():
                 return
             if self.stock_list.empty:
-                self.error.emit('获取股票列表失败或没有符合条件的股票')
+                self.error.emit(f'{src_name} 获取股票列表失败或没有符合条件的股票')
                 return
         total = len(self.stock_list)
         success_count = 0
@@ -264,8 +294,8 @@ class ScanThread(QThread):
                     code=code,
                     begin_time=begin_time,
                     end_time=end_time,
-                    data_src=DATA_SRC.AKSHARE,
-                    lv_list=[KL_TYPE.K_DAY],
+                    data_src=self.data_src,
+                    lv_list=[self.k_type],
                     config=self.config,
                     autype=AUTYPE.QFQ,
                 )
@@ -273,7 +303,7 @@ class ScanThread(QThread):
                 if self.isInterruptionRequested():
                     break
 
-                # 检查最近15天是否有数据
+                # 检查近期是否有数据
                 if len(chan[0]) == 0:
                     fail_count += 1
                     self.log_signal.emit(f"⏭️ {code} {name}: 无K线数据")
@@ -281,14 +311,14 @@ class ScanThread(QThread):
                 last_klu = chan[0][-1][-1]
                 last_time = last_klu.time
                 last_date = datetime(last_time.year, last_time.month, last_time.day)
-                if (datetime.now() - last_date).days > 15:
+                if (datetime.now() - last_date).days > self.max_stale_days:
                     fail_count += 1
-                    self.log_signal.emit(f"⏸️ {code} {name}: 停牌超过15天")
+                    self.log_signal.emit(f"⏸️ {code} {name}: 停牌超过{self.max_stale_days}天")
                     continue
 
-                # 检查是否有买点（只找最近3天内出现的买点）
+                # 检查近期是否出现买点
                 bsp_list = chan.get_latest_bsp(number=0)
-                cutoff_date = (datetime.now() - timedelta(days=3)).date()
+                cutoff_date = (datetime.now() - timedelta(days=self.recent_days)).date()
                 buy_points = [
                     bsp for bsp in bsp_list
                     if bsp.is_buy and datetime(bsp.klu.time.year, bsp.klu.time.month, bsp.klu.time.day).date() >= cutoff_date
@@ -306,6 +336,8 @@ class ScanThread(QThread):
                         'bsp_type': latest_buy.type2str(),
                         'bsp_time': str(latest_buy.klu.time),
                         'chan': chan,
+                        'data_src': self.data_src,
+                        'k_type': self.k_type,
                     })
                 else:
                     self.log_signal.emit(f"➖ {code} {name}: 无近期买点")
@@ -334,18 +366,22 @@ class SingleAnalysisThread(QThread):
     result = pyqtSignal(object)
     error = pyqtSignal(str)
 
-    def __init__(self, code, config, days=365):
+    def __init__(self, code, config, data_src=DATA_SRC.TUSHARE, k_type=KL_TYPE.K_DAY, days=365):
         """
         初始化分析线程
 
         Args:
             code: str, 股票代码（如 '000001'）
             config: CChanConfig, 缠论配置
+            data_src: DATA_SRC, 数据源
+            k_type: KL_TYPE, K线周期
             days: int, 获取多少天的历史数据
         """
         super().__init__()
         self.code = code
         self.config = config
+        self.data_src = data_src
+        self.k_type = k_type
         self.days = days
 
     def run(self):
@@ -358,8 +394,8 @@ class SingleAnalysisThread(QThread):
                 code=self.code,
                 begin_time=begin_time,
                 end_time=end_time,
-                data_src=DATA_SRC.AKSHARE,
-                lv_list=[KL_TYPE.K_DAY],
+                data_src=self.data_src,
+                lv_list=[self.k_type],
                 config=self.config,
                 autype=AUTYPE.QFQ,
             )
@@ -467,6 +503,23 @@ class AkshareGUI(QMainWindow):
         # 扫描控制
         scan_group = QGroupBox("扫描设置")
         scan_layout = QVBoxLayout(scan_group)
+
+        # 数据源 & K线周期选择
+        src_row = QHBoxLayout()
+        src_row.addWidget(QLabel("数据源:"))
+        self.data_src_combo = QComboBox()
+        self.data_src_combo.addItem("Tushare (直连)", DATA_SRC.TUSHARE)
+        self.data_src_combo.addItem("AkShare", DATA_SRC.AKSHARE)
+        if not os.environ.get("TUSHARE_TOKEN", "").strip():
+            self.data_src_combo.setCurrentIndex(1)
+        src_row.addWidget(self.data_src_combo, 1)
+
+        src_row.addWidget(QLabel("周期:"))
+        self.period_combo = QComboBox()
+        for label, k_type, days, recent_days, max_stale_days in KL_PERIOD_OPTIONS:
+            self.period_combo.addItem(label, (k_type, days, recent_days, max_stale_days))
+        src_row.addWidget(self.period_combo)
+        scan_layout.addLayout(src_row)
 
         # 笔严格模式
         self.bi_strict_cb = QCheckBox("笔严格模式")
@@ -655,21 +708,43 @@ class AkshareGUI(QMainWindow):
             "plot_bsp": self.plot_bsp_cb.isChecked(),  # 显示买卖点
         }
 
+    def get_selected_data_src(self):
+        return self.data_src_combo.currentData()
+
+    def get_selected_period(self):
+        """返回 (k_type, days, recent_days, max_stale_days)。"""
+        return self.period_combo.currentData()
+
     def start_scan(self):
         """开始批量扫描所有可交易股票"""
         if self._closing or self.scan_thread is not None:
+            return
+        data_src = self.get_selected_data_src()
+        k_type, days, recent_days, max_stale_days = self.get_selected_period()
+        if data_src == DATA_SRC.TUSHARE and not os.environ.get("TUSHARE_TOKEN", "").strip():
+            QMessageBox.warning(self, "缺少 Token", "未检测到环境变量 TUSHARE_TOKEN，请先配置或切换到 AkShare。")
             return
         self.clear_stock_list()
         self._scan_error = None
         self.scan_btn.setEnabled(False)
         self.stop_btn.setEnabled(True)
         self.clear_list_btn.setEnabled(False)
+        self.data_src_combo.setEnabled(False)
+        self.period_combo.setEnabled(False)
         self.progress_bar.setVisible(True)
         self.progress_bar.setRange(0, 0)
         self.progress_label.setText('正在获取股票列表...')
         self.statusBar.showMessage('正在获取股票列表...')
 
-        self.scan_thread = ScanThread(None, self.get_chan_config(), days=365)
+        self.scan_thread = ScanThread(
+            None,
+            self.get_chan_config(),
+            data_src=data_src,
+            k_type=k_type,
+            days=days,
+            recent_days=recent_days,
+            max_stale_days=max_stale_days,
+        )
         self.scan_thread.progress.connect(self.on_scan_progress)
         self.scan_thread.found_signal.connect(self.on_buy_point_found)
         self.scan_thread.error.connect(self.on_scan_error)
@@ -719,7 +794,8 @@ class AkshareGUI(QMainWindow):
         self.stock_table.setItem(row, 4, QTableWidgetItem(f"{data['bsp_type']} ({data['bsp_time']})"))
 
         # 缓存 chan 对象
-        self.stock_cache[data['code']] = data['chan']
+        cache_key = (data['code'], data['data_src'], data['k_type'])
+        self.stock_cache[cache_key] = data['chan']
         self.copy_codes_btn.setEnabled(True)
 
     def on_scan_finished(self):
@@ -734,6 +810,8 @@ class AkshareGUI(QMainWindow):
         self.scan_btn.setEnabled(True)
         self.stop_btn.setEnabled(False)
         self.clear_list_btn.setEnabled(True)
+        self.data_src_combo.setEnabled(True)
+        self.period_combo.setEnabled(True)
         self.progress_bar.setVisible(False)
         state = '已停止' if stopped else ('扫描失败' if self._scan_error else '扫描完成')
         summary = (f'{state}: 成功{success_count}只, 跳过/失败{fail_count}只, '
@@ -745,11 +823,14 @@ class AkshareGUI(QMainWindow):
         """点击股票列表"""
         code = self.stock_table.item(row, 0).text()
         name = self.stock_table.item(row, 1).text()
+        data_src = self.get_selected_data_src()
+        k_type, _, _, _ = self.get_selected_period()
+        cache_key = (code, data_src, k_type)
 
-        if code in self.stock_cache:
+        if cache_key in self.stock_cache:
             self._analysis_request += 1
             self._pending_analysis = None
-            self.chan = self.stock_cache[code]
+            self.chan = self.stock_cache[cache_key]
             self.plot_chart()
             self.statusBar.showMessage(f'显示: {code} {name}')
         else:
@@ -768,8 +849,13 @@ class AkshareGUI(QMainWindow):
         """分析指定股票"""
         if self._closing:
             return
+        data_src = self.get_selected_data_src()
+        k_type, days, _, _ = self.get_selected_period()
+        if data_src == DATA_SRC.TUSHARE and not os.environ.get("TUSHARE_TOKEN", "").strip():
+            QMessageBox.warning(self, "缺少 Token", "未检测到环境变量 TUSHARE_TOKEN，请先配置或切换到 AkShare。")
+            return
         self._analysis_request += 1
-        self._pending_analysis = (self._analysis_request, code, self.get_chan_config())
+        self._pending_analysis = (self._analysis_request, code, self.get_chan_config(), data_src, k_type, days)
         self.statusBar.showMessage(f'正在分析 {code}...')
         if self.analysis_thread is None:
             self.start_pending_analysis()
@@ -777,9 +863,9 @@ class AkshareGUI(QMainWindow):
     def start_pending_analysis(self):
         if self._closing or self._pending_analysis is None:
             return
-        request, code, config = self._pending_analysis
+        request, code, config, data_src, k_type, days = self._pending_analysis
         self._pending_analysis = None
-        thread = SingleAnalysisThread(code, config, days=365)
+        thread = SingleAnalysisThread(code, config, data_src=data_src, k_type=k_type, days=days)
         thread.request_id = request
         self.analysis_thread = thread
         thread.result.connect(self.on_analysis_finished)
@@ -893,6 +979,16 @@ class AkshareGUI(QMainWindow):
 def main():
     """程序入口函数，创建并运行 GUI 应用"""
     app = QApplication(sys.argv)
+    app.setApplicationName("chan-gui")
+    app.setDesktopFileName("chan-gui")
+    icon_candidates = [
+        Path.home() / ".local/share/icons/hicolor/256x256/apps/chan-gui.png",
+        Path(__file__).resolve().parent.parent / "Image" / "chan.py_image_1.svg",
+    ]
+    for icon_path in icon_candidates:
+        if icon_path.is_file():
+            app.setWindowIcon(QIcon(str(icon_path)))
+            break
     apply_theme(app)
 
     window = AkshareGUI()

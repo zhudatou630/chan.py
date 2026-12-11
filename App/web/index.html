@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Chan.py 缠论看盘</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><rect width='24' height='24' rx='5' fill='%23131722'/><path d='M4 16l4-6 4 4 4-8 4 5' fill='none' stroke='%232962ff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/></svg>" />
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Minimalist 38px Omatick / TradingView Topbar -->
+    <header class="topbar">
+      <div class="tb-left">
+        <button id="toggleLeftBtn" class="tb-icon-btn" title="折叠/展开左侧栏 ( [ )" aria-label="切换左侧栏">
+          <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.35">
+            <rect x="2.5" y="3.5" width="13" height="11" rx="1.5"></rect>
+            <line x1="6.5" y1="3.5" x2="6.5" y2="14.5"></line>
+          </svg>
+        </button>
+
+        <button id="symbolTrigger" class="symbol-trigger" title="搜索标的 ( / 或 Ctrl+K )">
+          <svg class="symbol-search-ico" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5">
+            <circle cx="8" cy="8" r="4.6"></circle>
+            <path d="M11.6 11.6L15 15" stroke-linecap="round"></path>
+          </svg>
+          <span id="hdrName" class="hdr-name">--</span>
+          <span id="hdrCode" class="hdr-code num">--</span>
+        </button>
+
+        <span class="tb-sep" aria-hidden="true"></span>
+
+        <!-- Period Tabs -->
+        <div class="tb-group" id="periodGroup" role="tablist" aria-label="周期">
+          <button class="tb-btn" data-period="5m" title="5分钟 (1)">5m</button>
+          <button class="tb-btn" data-period="15m" title="15分钟 (2)">15m</button>
+          <button class="tb-btn" data-period="30m" title="30分钟 (3)">30m</button>
+          <button class="tb-btn" data-period="60m" title="60分钟 (4)">60m</button>
+          <button class="tb-btn active" data-period="day" title="日线 (5)">日</button>
+          <button class="tb-btn" data-period="week" title="周线 (6)">周</button>
+          <button class="tb-btn" data-period="month" title="月线 (7)">月</button>
+        </div>
+
+        <span class="tb-sep" aria-hidden="true"></span>
+
+        <!-- Quick Chan Layer Toggles -->
+        <div class="tb-group" id="layerQuickGroup" aria-label="缠论图层">
+          <button class="tb-chip active" data-layer="bi" title="显示/隐藏 笔">笔</button>
+          <button class="tb-chip active" data-layer="seg" title="显示/隐藏 线段">段</button>
+          <button class="tb-chip active" data-layer="zs" title="显示/隐藏 中枢">中枢</button>
+          <button class="tb-chip active" data-layer="bsp" title="显示/隐藏 买卖点">买卖点</button>
+          <button class="tb-chip active" data-layer="macd" title="显示/隐藏 MACD 副图">MACD</button>
+        </div>
+
+        <span class="tb-sep" aria-hidden="true"></span>
+
+        <!-- Chan & Indicator Settings Popover -->
+        <div class="menu-anchor">
+          <button id="settingsMenuBtn" class="tb-btn tb-with-icon" title="缠论参数与图层设置">
+            <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M2.5 12.5L6.5 8.5L9.8 11.2L15.5 5"></path>
+              <circle cx="15.5" cy="5" r="1.2" fill="currentColor" stroke="none"></circle>
+            </svg>
+            <span>参数</span>
+          </button>
+          <div id="settingsMenu" class="tv-popover tv-popover-wide hidden" role="menu">
+            <div class="pop-section-label">数据源</div>
+            <button class="pop-item" data-src="tushare"><span>Tushare Pro (直连)</span><span class="pop-check"></span></button>
+            <button class="pop-item" data-src="akshare"><span>AkShare</span><span class="pop-check"></span></button>
+            <div class="pop-sep"></div>
+            <div class="pop-section-label">缠论计算</div>
+            <button class="pop-item" id="popBiStrict"><span>笔严格模式</span><span class="pop-check"></span></button>
+            <button class="pop-item" data-zsalgo="normal"><span>中枢：段内中枢 (normal)</span><span class="pop-check"></span></button>
+            <button class="pop-item" data-zsalgo="over_seg"><span>中枢：跨段中枢 (over_seg)</span><span class="pop-check"></span></button>
+            <button class="pop-item" data-zsalgo="auto"><span>中枢：自动 (auto)</span><span class="pop-check"></span></button>
+            <div class="pop-sep"></div>
+            <div class="pop-section-label">附加图层</div>
+            <button class="pop-item" id="popKlcToggle"><span>合并 K 线框 (KLC)</span><span class="pop-check"></span></button>
+            <button class="pop-item" id="popSegBspToggle"><span>线段买卖点 (※)</span><span class="pop-check"></span></button>
+            <button class="pop-item" data-ma="off"><span>均线：关闭</span><span class="pop-check"></span></button>
+            <button class="pop-item" data-ma="ma20"><span>均线：MA20</span><span class="pop-check"></span></button>
+            <button class="pop-item" data-ma="multi"><span>均线：5 / 10 / 20 / 60</span><span class="pop-check"></span></button>
+            <div class="pop-sep"></div>
+            <div class="pop-section-label">复权</div>
+            <button class="pop-item" data-adjust="qfq"><span>前复权</span><span class="pop-check"></span></button>
+            <button class="pop-item" data-adjust="none"><span>不复权</span><span class="pop-check"></span></button>
+            <button class="pop-item" data-adjust="hfq"><span>后复权</span><span class="pop-check"></span></button>
+          </div>
+        </div>
+      </div>
+
+      <div class="tb-right">
+        <span id="srcBadge" class="src-badge" title="当前数据源">Tushare</span>
+
+        <button id="starBtn" class="tb-icon-btn star-btn" title="加入/移出自选" aria-label="自选">
+          <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.35">
+            <path d="M9 2.7l1.95 3.95 4.36.64-3.16 3.08.75 4.34L9 12.66l-3.9 2.05.75-4.34-3.16-3.08 4.36-.64L9 2.7z" stroke-linejoin="round"></path>
+          </svg>
+        </button>
+
+        <button id="refreshBtn" class="tb-icon-btn" title="重新拉取数据 ( R )" aria-label="刷新">
+          <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14.5 9a5.5 5.5 0 1 1-1.4-3.65"></path>
+            <polyline points="14.5 3.2 14.5 6.2 11.5 6.2"></polyline>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- 2-Pane Workspace: Left Sidebar (Watchlist + Scanner) + Hero Chart -->
+    <main id="workspace" class="workspace">
+      <aside class="sidebar pane" id="leftDock">
+        <div class="side-tabs">
+          <button class="side-tab active" data-tab="watchlist">自选标的</button>
+          <button class="side-tab" data-tab="scanner">买点扫描 <span id="scanHitBadge" class="tab-badge hidden">0</span></button>
+        </div>
+
+        <!-- Tab 1: Watchlist -->
+        <div id="tabWatchlist" class="side-panel">
+          <div class="pane-head">
+            <span class="pane-title">自选列表</span>
+            <button id="wlAddBtn" class="micro-icon-btn" title="搜索添加标的 ( / )" aria-label="添加标的">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+                <line x1="8" y1="3.5" x2="8" y2="12.5"></line>
+                <line x1="3.5" y1="8" x2="12.5" y2="8"></line>
+              </svg>
+            </button>
+          </div>
+          <div class="wl-cols">
+            <span>标的</span>
+            <span>代码</span>
+          </div>
+          <div id="watchlistBody" class="list-body"></div>
+        </div>
+
+        <!-- Tab 2: Full-Market A-Share Buy-Point Scanner -->
+        <div id="tabScanner" class="side-panel hidden">
+          <div class="scan-controls">
+            <div class="scan-actions">
+              <button id="scanStartBtn" class="btn-primary">开始全市场扫描</button>
+              <button id="scanStopBtn" class="btn-danger hidden">停止</button>
+            </div>
+            <div id="scanProgressWrap" class="scan-progress-wrap hidden">
+              <div class="scan-progress-bar">
+                <div id="scanProgressFill" class="scan-progress-fill" style="width: 0%"></div>
+              </div>
+              <div id="scanProgressText" class="scan-progress-text num">准备中…</div>
+            </div>
+          </div>
+
+          <div class="scan-list-head">
+            <span>命中买点列表</span>
+            <button id="copyCodesBtn" class="micro-text-btn" disabled title="复制全部命中股票代码，每行一个">复制代码</button>
+          </div>
+          <div class="scan-cols">
+            <span>标的</span>
+            <span>现价</span>
+            <span>涨跌%</span>
+            <span>买点</span>
+          </div>
+          <div id="scanResultsBody" class="list-body"></div>
+
+          <details class="scan-log-box">
+            <summary>扫描日志</summary>
+            <pre id="scanLogPre" class="scan-log-pre"></pre>
+          </details>
+        </div>
+      </aside>
+
+      <!-- Hero Chart Pane -->
+      <section class="chart-pane pane">
+        <div class="chart-stage" id="chartStage">
+          <!-- Floating Omatick-style HUD -->
+          <div id="chartHud" class="chart-hud">
+            <div class="hud-line-main" id="hudOhlcv"></div>
+            <div class="hud-line-sub" id="hudChan"></div>
+          </div>
+
+          <div id="chartNotice" class="chart-notice hidden"></div>
+          <div id="chartLoading" class="chart-loading hidden">正在计算缠论结构…</div>
+          <div id="chartContainer" class="chart-container"></div>
+        </div>
+
+        <footer class="chart-footer">
+          <div class="cf-left" id="rangeGroup" aria-label="快捷时间范围">
+            <button class="cf-btn" data-range="66" title="近 3 个月">3M</button>
+            <button class="cf-btn" data-range="132" title="近 6 个月">6M</button>
+            <button class="cf-btn" data-range="250" title="近 1 年">1Y</button>
+            <button class="cf-btn" data-range="all" title="显示全部">全部</button>
+          </div>
+
+          <div class="cf-right">
+            <span id="chanCounts" class="cf-stats num">--</span>
+            <span class="cf-sep" aria-hidden="true"></span>
+            <button class="cf-btn" id="pctScaleBtn" data-scale="percent" title="百分比坐标">%</button>
+            <button class="cf-btn" id="logScaleBtn" data-scale="log" title="对数坐标 ( L )">log</button>
+            <button class="cf-btn active" id="autoScaleBtn" title="自动适配价格坐标 (双击坐标轴)">auto</button>
+          </div>
+        </footer>
+      </section>
+    </main>
+
+    <!-- Floating Command-Palette Symbol Search (exact Omatick rhythm) -->
+    <div id="searchOverlay" class="search-overlay hidden" role="dialog" aria-modal="true" aria-label="搜索标的">
+      <div class="search-dialog" id="searchDialog">
+        <div class="search-input-row">
+          <svg class="search-icon" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5">
+            <circle cx="8" cy="8" r="4.8"></circle>
+            <path d="M11.8 11.8L15.2 15.2" stroke-linecap="round"></path>
+          </svg>
+          <input
+            id="searchInput"
+            type="text"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="输入 6 位代码或股票简称（如 600519、平安银行、sh000001）…"
+          />
+          <kbd class="search-esc">ESC</kbd>
+        </div>
+        <div id="searchDropdown" class="search-results"></div>
+        <div class="search-foot">
+          <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
+          <span><kbd>Enter</kbd> 打开</span>
+          <span><kbd>/</kbd> 搜索</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/lightweight-charts.standalone.production.js"></script>
+  <script src="/static/chan_overlay.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>
